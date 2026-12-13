@@ -7,7 +7,7 @@ Chat y archivos entre dos dispositivos activos. Rust, Tauri 2, Iroh (QUIC autent
 ## Probar con dos equipos
 
 1. Abre DirectLink en ambos. En macOS permite acceso a la red local y al llavero cuando el sistema lo solicite.
-2. En A elige **Nueva conexión → Generar invitación → Copiar invitación**. Envía el código `directlink:…` por un medio privado. La identidad pública de 64 caracteres no sirve como invitación. El código incluye direcciones de red, identidad pública y un secreto temporal. Es Base64, no está cifrado. Caduca en 10 minutos, al regenerarlo o al cerrar A.
+2. En A elige **Nueva conexión → Generar invitación → Copiar invitación**. Envía el código `directlink:…` por un medio privado. La identidad pública de 64 caracteres no sirve como invitación. El código incluye direcciones de red, identidad pública y un secreto temporal. Es Base64, no está cifrado. Caduca en 24 horas, al regenerarlo o al cerrar A. Una vez vinculados, las transferencias no caducan.
 3. En B pega el código en **Nueva conexión**, escribe el alias local de A y pulsa **Conectar**.
 4. Compara la identidad que aparece en A con la de B (pulsa **Mi identidad** en B para copiarla). Ponle un alias en A y acepta.
 5. Selecciona el contacto. Envía mensajes o adjunta un archivo con el clip. El destinatario elige **Guardar** y un nombre que todavía no exista.
@@ -18,7 +18,8 @@ Los mensajes requieren conexión en el momento del envío. Las ofertas de archiv
 ## Red
 
 - Predeterminado: directo, sin servicio de descubrimiento ni relay. En la misma LAN basta con permitir UDP 48576. En redes distintas, A puede redirigir un puerto UDP del router al 48576 de su equipo e incluir `IP_PUBLICA:PUERTO_EXTERNO` al generar el código. Si ambos cambian de dirección y no se encuentran, genera una invitación nueva. La identidad persiste.
-- Opcional: iniciar ambos clientes con `DIRECTLINK_RELAY=1` habilita descubrimiento y relays públicos de Iroh. Intercambia un código nuevo después de habilitarlo. Los servicios auxiliares pueden observar metadatos de conexión. Útil si ambos están detrás de CGNAT. No requiere desplegar infraestructura propia.
+- Opcional: en ambos equipos selecciona **Nueva conexión → Modo Internet → Activar modo Internet**. Sal completamente (⌘Q en macOS), vuelve a abrir DirectLink y genera una nueva invitación. También puedes iniciar ambos clientes con `DIRECTLINK_RELAY=1`. Esto habilita descubrimiento y relays públicos de Iroh. Los servicios auxiliares pueden observar metadatos de conexión. Útil si ambos están detrás de CGNAT. No requiere desplegar infraestructura propia.
+- «Contactando» indica que aún no hay respuesta. «Solicitud recibida» confirma que la aplicación del otro equipo recibió la petición y la registró para que la acepte el usuario. Comprueba la ventana de DirectLink en el equipo que generó el código.
 
 ## Desarrollo
 

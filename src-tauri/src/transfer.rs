@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::bail;
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom},
@@ -385,17 +386,14 @@ mod tests {
         let aid = a.ep.id().to_string();
         let bid = b.ep.id().to_string();
         let code = a.invite("")?;
-        let approve = async {
-            while a.live.lock().unwrap().pending.is_empty() {
-                sleep(Duration::from_millis(10)).await;
-            }
-            a.approve(bid.clone(), "Equipo B".into())
-        };
-        let (_, remote) = timeout(Duration::from_secs(8), async {
-            tokio::try_join!(approve, b.join(&code, "Equipo A".into()))
-        })
-        .await??;
-        assert_eq!(remote, aid);
+        let expiry = a.live.lock().unwrap().invite.as_ref().unwrap().1;
+        assert!(expiry >= now() + 86395);
+        assert!(b.join(&code, "Equipo A".into()).await?.is_none());
+        timeout(Duration::from_secs(1), a.incoming.notified()).await?;
+        assert_eq!(a.view()["pending"][0], bid);
+        a.approve(bid.clone(), "Equipo B".into())?;
+        assert_eq!(b.join(&code, "Equipo A".into()).await?, Some(aid));
+        assert!(a.live.lock().unwrap().invite.is_none());
         perform(&a, "chat", bid.clone(), "mensaje privado".into()).await?;
         let src = tmp.path().join("src.bin");
         let dst = tmp.path().join("dst.bin");

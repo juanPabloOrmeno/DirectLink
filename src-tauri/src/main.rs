@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod store;
 mod transfer;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use iroh::{
     Endpoint, EndpointAddr, SecretKey,
@@ -16,12 +16,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use store::Store;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tokio::time::{sleep, timeout};
 use transfer::{Job, Offer};
 
 const ALPN: &[u8] = b"directlink/1";
 const LIMIT: usize = 8 * 1024 * 1024;
+const INVITE_TTL: u64 = 24 * 60 * 60;
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -47,6 +48,8 @@ struct Message {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Data {
+    #[serde(default)]
+    relay: bool,
     secret: [u8; 32],
     contacts: HashMap<String, Contact>,
     messages: Vec<Message>,
@@ -77,6 +80,7 @@ struct Live {
     online: HashSet<String>,
 }
 struct Node {
+    incoming: tokio::sync::Notify,
     ep: Endpoint,
     db: Mutex<Store>,
     live: Mutex<Live>,
@@ -103,6 +107,7 @@ impl Node {
         };
         let ep = builder.bind().await?;
         let n = Arc::new_cyclic(|weak| Self {
+            incoming: Default::default(),
             ep,
             db: Mutex::new(db),
             live: Default::default(),
@@ -210,7 +215,9 @@ impl Node {
                 l.pending.is_empty() || l.pending.contains_key(&peer),
                 "Ocupado"
             );
-            l.pending.insert(peer, addr);
+            if l.pending.insert(peer, addr).is_none() {
+                self.incoming.notify_one();
+            }
             return Ok(b"pending".to_vec());
         }
         self.contact(&peer)?;
@@ -260,7 +267,7 @@ impl Node {
         let inv = Invite {
             addr,
             token: token(),
-            expires: now() + 600,
+            expires: now() + INVITE_TTL,
         };
         let mut l = self.live.lock().unwrap();
         l.pending.clear();
@@ -285,7 +292,8 @@ impl Node {
         db.data.contacts.insert(id, Contact { addr, name });
         db.save()
     }
-    async fn join(&self, code: &str, name: String) -> Result<String> {
+    // Only a confirmed "pending" reply means the remote has a request to display.
+    async fn join(&self, code: &str, name: String) -> Result<Option<String>> {
         ensure!(code.len() < 16384, "Código inválido");
         let inv: Invite = serde_json::from_slice(
             &B64.decode(
@@ -296,30 +304,30 @@ impl Node {
         )?;
         ensure!(inv.addr.id != self.ep.id(), "Este código es tuyo");
         let id = inv.addr.id.to_string();
-        let deadline = inv.expires.min(now() + 600);
-        while now() < deadline {
-            let reply = self
-                .request(
+        ensure!(now() < inv.expires, "Invitación vencida. Pide una nueva.");
+        let reply = timeout(Duration::from_secs(20),self.request(
                     inv.addr.clone(),
                     Request::Join(self.ep.addr(), inv.token.clone()),
-                )
-                .await?;
-            if reply == b"ok" {
-                let mut db = self.db.lock().unwrap();
-                db.data.contacts.insert(
-                    id.clone(),
-                    Contact {
-                        addr: inv.addr,
-                        name,
-                    },
-                );
-                db.save()?;
-                return Ok(id);
-            }
-            ensure!(reply == b"pending", "Invitación rechazada o vencida");
-            sleep(Duration::from_secs(1)).await;
+                )).await.map_err(anyhow::Error::from).and_then(|r|r)
+                .context(if self.direct {
+                    "El otro equipo no confirmó la solicitud. Comprueba que DirectLink esté abierto, permite UDP 48576 o activa el modo Internet en ambos equipos y genera otra invitación."
+                } else {
+                    "Sin respuesta. Comprueba Internet y que ambos equipos estén en modo Internet. Genera otra invitación en el equipo remoto."
+                })?;
+        if reply == b"ok" {
+            let mut db = self.db.lock().unwrap();
+            db.data.contacts.insert(
+                id.clone(),
+                Contact {
+                    addr: inv.addr,
+                    name,
+                },
+            );
+            db.save()?;
+            return Ok(Some(id));
         }
-        bail!("Invitación vencida")
+        ensure!(reply == b"pending", "Invitación rechazada o vencida");
+        Ok(None)
     }
     fn view(&self) -> Value {
         let db = self.db.lock().unwrap();
@@ -335,7 +343,7 @@ impl Node {
             .map(|(id, c)| json!({"id":id,"name":c.name,"online":live.online.contains(id)}))
             .collect::<Vec<_>>();
         let jobs = db.data.jobs.values().map(Job::view).collect::<Vec<_>>();
-        json!({"id":self.ep.id().to_string(),"direct":self.direct,"contacts":contacts,"pending":live.pending.keys().collect::<Vec<_>>(),"messages":db.data.messages,"jobs":jobs})
+        json!({"id":self.ep.id().to_string(),"direct":self.direct,"relayNext":db.data.relay,"contacts":contacts,"pending":live.pending.keys().collect::<Vec<_>>(),"messages":db.data.messages,"jobs":jobs})
     }
     async fn run(self: Shared) {
         loop {
@@ -384,7 +392,19 @@ async fn action(
 async fn perform(n: &Shared, op: &str, id: String, value: String) -> Result<Value> {
     match op {
         "view" => return Ok(n.view()),
-        "invite" => return Ok(json!(n.invite(&value)?)),
+        "relay" => {
+            let mut db = n.db.lock().unwrap();
+            db.data.relay = value == "on";
+            db.save()?;
+        }
+        "invite" => {
+            if !n.direct {
+                timeout(Duration::from_secs(12), n.ep.online())
+                    .await
+                    .context("No se pudo contactar con el relay de Iroh. Comprueba Internet.")?;
+            }
+            return Ok(json!(n.invite(&value)?));
+        }
         "join" => return Ok(json!(n.join(&value, id).await?)),
         "approve" => n.approve(id, value)?,
         "reject" => {
@@ -419,9 +439,23 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             let path = dir.join("local.db");
             let db = Store::open(&path, store::local_key(&path)?)?;
-            let direct = std::env::var("DIRECTLINK_RELAY").as_deref() != Ok("1");
+            let direct = !db.data.relay && std::env::var("DIRECTLINK_RELAY").as_deref() != Ok("1");
             let n = tauri::async_runtime::block_on(Node::start(db, direct))?;
             app.manage(n.clone());
+            let handle = app.handle().clone();
+            let receiver = n.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    receiver.incoming.notified().await;
+                    if let Some(w) = handle.get_webview_window("main") {
+                        let _ = w.show();
+                        let _ = w.unminimize();
+                        let _ =
+                            w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                        let _ = w.emit("incoming-request", ());
+                    }
+                }
+            });
             tauri::async_runtime::spawn(n.run());
             Ok(())
         })

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeftRight,
@@ -33,6 +34,7 @@ type Job = {
 type View = {
   id: string;
   direct?: boolean;
+  relayNext?: boolean;
   contacts: Peer[];
   pending: string[];
   jobs: Job[];
@@ -70,14 +72,24 @@ function App() {
     [error, err] = useState(""),
     [busy, wait] = useState("");
   const end = useRef<HTMLDivElement>(null);
+  const attempt = useRef(0);
   const refresh = () =>
     call<View>("view")
       .then(set)
       .catch((e) => err(String(e)));
   useEffect(() => {
     refresh();
+    const unlisten = listen("incoming-request", () => {
+      attempt.current++;
+      wait("");
+      err("");
+      refresh();
+    });
     const t = setInterval(refresh, 1000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      void unlisten.then((stop) => stop());
+    };
   }, []);
   const p = v.contacts.find((c) => c.id === selected);
   const pending = v.pending[0];
@@ -104,23 +116,48 @@ function App() {
     }
   }
   function close() {
+    attempt.current++;
+    wait("");
+    err("");
     show("");
     name("");
     ticketSet("");
   }
   function connect() {
-    run(
-      async () => {
-        const id = pending || (await call("join", alias.trim(), ticket));
-        if (pending) {
-          await call("approve", pending, alias.trim());
-          codeSet("");
-        }
-        select(id);
+    if (pending) {
+      run(async () => {
+        await call("approve", pending, alias.trim());
+        codeSet("");
+        select(pending);
         close();
-      },
-      pending ? "Guardando…" : "Esperando que el otro equipo acepte…",
-    );
+      }, "Guardando…");
+      return;
+    }
+    const current = ++attempt.current;
+    async function request() {
+      err("");
+      wait("Contactando con el otro equipo…");
+      try {
+        while (current === attempt.current) {
+          const id = await call<string | null>("join", alias.trim(), ticket);
+          if (current !== attempt.current) return;
+          if (id) {
+            select(id);
+            close();
+            await refresh();
+            return;
+          }
+          wait("Solicitud recibida. Esperando que el otro equipo acepte…");
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      } catch (e) {
+        if (current === attempt.current) {
+          wait("");
+          err(String(e));
+        }
+      }
+    }
+    void request();
   }
   function file() {
     run(async () => {
@@ -354,8 +391,37 @@ function App() {
               <>
                 <p>
                   Genera un código de un solo uso. Compártelo por un canal
-                  privado. Caduca en 10 minutos.
+                  privado. Caduca en 24 horas o al salir de la app. Las
+                  transferencias no tienen límite de tiempo.
                 </p>
+                <details className="mb-3">
+                  <summary>
+                    Modo Internet · {v.direct ? "desactivado" : "activo"}
+                  </summary>
+                  <p>
+                    Si no se encuentran, activa este modo en ambos equipos. Iroh
+                    intentará conectar directamente y podrá usar sus relays
+                    públicos con cifrado de extremo a extremo.
+                  </p>
+                  <button
+                    disabled={!!busy}
+                    className="quiet"
+                    onClick={() =>
+                      run(async () => {
+                        await call("relay", "", v.relayNext ? "off" : "on");
+                        codeSet("");
+                      })
+                    }
+                  >
+                    {v.relayNext ? "Desactivar" : "Activar"} modo Internet
+                  </button>
+                </details>
+                {v.relayNext === v.direct && (
+                  <p role="status">
+                    Cambio guardado. Sal completamente de DirectLink y vuelve a
+                    abrirlo. Genera una invitación nueva.
+                  </p>
+                )}
                 {v.direct && (
                   <details className="mb-3">
                     <summary>Otra red · dirección pública opcional</summary>
@@ -379,9 +445,11 @@ function App() {
                 )}
                 <div className="flex gap-2">
                   <button
+                    disabled={!!busy}
                     onClick={() =>
-                      run(async () =>
-                        codeSet(await call("invite", "", external)),
+                      run(
+                        async () => codeSet(await call("invite", "", external)),
+                        "Preparando invitación…",
                       )
                     }
                   >
@@ -401,6 +469,7 @@ function App() {
                 <hr className="my-5 border-slate-200" />
                 <b>¿Recibiste una invitación del otro equipo?</b>
                 <textarea
+                  disabled={!!busy}
                   placeholder="Pega aquí directlink:…"
                   aria-invalid={!!invitationError}
                   value={ticket}
@@ -414,6 +483,7 @@ function App() {
               </>
             )}
             <input
+              disabled={!!busy && !pending}
               maxLength={48}
               placeholder="Nombre local del contacto"
               value={alias}
@@ -424,7 +494,7 @@ function App() {
                 disabled={
                   !alias.trim() ||
                   (!pending && (!pasted || !!invitationError)) ||
-                  !!busy
+                  (!!busy && (!pending || busy === "Guardando…"))
                 }
                 onClick={connect}
               >
