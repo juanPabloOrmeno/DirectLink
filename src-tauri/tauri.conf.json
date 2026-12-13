@@ -1,0 +1,16 @@
+{
+  "productName": "DirectLink",
+  "version": "0.1.0",
+  "identifier": "local.directlink.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run build",
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420"
+  },
+  "app": {
+    "windows": [{"title":"DirectLink","width":1100,"height":730,"minWidth":820,"minHeight":560}],
+    "security": {"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"}
+  },
+  "bundle": {"active":true,"icon":["icons/icon.png","icons/icon.icns","icons/icon.ico"]}
+}

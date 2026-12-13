@@ -1,0 +1,113 @@
+name: DirectLink Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    name: Construir ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows-x64
+            runner: windows-latest
+            args: --bundles nsis,msi
+            formats: exe msi
+          - platform: macOS-Universal
+            runner: macos-15
+            args: --target universal-apple-darwin --bundles dmg
+            formats: dmg
+          - platform: Linux-x64
+            runner: ubuntu-24.04
+            args: --bundles deb,rpm,appimage
+            formats: deb rpm AppImage
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Comprobar versión
+        shell: bash
+        run: |
+          node -e 'const v = process.env.GITHUB_REF_NAME.slice(1); for (const f of ["./package.json","./src-tauri/tauri.conf.json"]) if(require(f).version !== v) throw Error("Versión incorrecta en "+f)'
+          grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" src-tauri/Cargo.toml
+      - name: Dependencias de Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev patchelf rpm libfuse2t64
+      - name: Rust estable
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+      - run: npm ci
+      - name: Pruebas P2P
+        if: runner.os == 'Linux'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Compilar y empaquetar
+        run: npm run tauri build -- ${{ matrix.args }}
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+      - name: Verificar instaladores
+        shell: bash
+        run: |
+          mkdir packages
+          for ext in ${{ matrix.formats }}; do
+            file=$(find src-tauri/target -type f -path "*/release/bundle/*/*.$ext" -print -quit)
+            test -s "$file" || { echo "Falta $ext"; exit 1; }
+            cp "$file" packages/
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.platform }}
+          path: packages/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publicar en GitHub Releases
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: packages
+      - name: Crear release con sumas SHA-256
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -- *.exe *.msi *.dmg *.deb *.rpm *.AppImage > SHA256SUMS.txt
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+              --title "DirectLink $GITHUB_REF_NAME" \
+              --notes "Windows x64: EXE o MSI · macOS Intel y Apple Silicon: DMG universal · Linux x64: DEB, RPM o AppImage. Instaladores sin firma de distribución. Verifica las descargas con SHA256SUMS.txt."
+          fi
+          gh release upload "$GITHUB_REF_NAME" ./* --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false
