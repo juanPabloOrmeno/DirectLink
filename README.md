@@ -7,7 +7,7 @@ Chat y archivos entre dos dispositivos activos. Rust, Tauri 2, Iroh (QUIC autent
 ## Probar con dos equipos
 
 1. Abre DirectLink en ambos. En macOS permite acceso a la red local y al llavero cuando el sistema lo solicite.
-2. En A elige **Nueva conexión → Generar invitación → Copiar**. Envía el código por un medio privado. Incluye direcciones de red, identidad pública y un secreto temporal. Es Base64, no está cifrado. Caduca en 10 minutos, al regenerarlo o al cerrar A.
+2. En A elige **Nueva conexión → Generar invitación → Copiar invitación**. Envía el código `directlink:…` por un medio privado. La identidad pública de 64 caracteres no sirve como invitación. El código incluye direcciones de red, identidad pública y un secreto temporal. Es Base64, no está cifrado. Caduca en 10 minutos, al regenerarlo o al cerrar A.
 3. En B pega el código en **Nueva conexión**, escribe el alias local de A y pulsa **Conectar**.
 4. Compara la identidad que aparece en A con la de B (pulsa **Mi identidad** en B para copiarla). Ponle un alias en A y acepta.
 5. Selecciona el contacto. Envía mensajes o adjunta un archivo con el clip. El destinatario elige **Guardar** y un nombre que todavía no exista.

@@ -81,6 +81,13 @@ function App() {
   }, []);
   const p = v.contacts.find((c) => c.id === selected);
   const pending = v.pending[0];
+  const pasted = ticket.trim();
+  const invitationError =
+    !pasted || pasted.startsWith("directlink:")
+      ? ""
+      : /^[a-f0-9]{64}$/i.test(pasted)
+        ? "Pegaste una identidad pública. En el otro equipo, abre Nueva conexión → Generar invitación → Copiar invitación."
+        : "Pega la invitación completa, incluido el prefijo directlink:";
   const jobs = v.jobs.filter((j) => !p || j.peer === p.id);
   const messages = v.messages.filter((m) => m.peer === p?.id);
   useEffect(() => end.current?.scrollIntoView(), [messages.length, selected]);
@@ -208,12 +215,15 @@ function App() {
         </button>
         <label>MI IDENTIDAD · {v.direct ? "DIRECTO" : "RELAY AUTO"}</label>
         <button
-          title={v.id}
+          title={`Identidad pública para verificar el equipo: ${v.id}`}
           className="peer font-mono"
           onClick={() => run(() => navigator.clipboard.writeText(v.id))}
         >
           {v.id.slice(0, 14)}… <Copy />
         </button>
+        <small className="px-3 text-slate-300">
+          Solo para verificar. Para vincular, usa Nueva conexión.
+        </small>
       </aside>
       <main className="flex flex-1 min-w-0 flex-col">
         <header>
@@ -384,17 +394,23 @@ function App() {
                         run(() => navigator.clipboard.writeText(code))
                       }
                     >
-                      <Copy /> Copiar
+                      <Copy /> Copiar invitación
                     </button>
                   )}
                 </div>
                 <hr className="my-5 border-slate-200" />
-                <b>¿Recibiste un código?</b>
+                <b>¿Recibiste una invitación del otro equipo?</b>
                 <textarea
                   placeholder="Pega aquí directlink:…"
+                  aria-invalid={!!invitationError}
                   value={ticket}
                   onChange={(e) => ticketSet(e.target.value)}
                 />
+                {invitationError && (
+                  <p role="alert" className="text-red-700">
+                    {invitationError}
+                  </p>
+                )}
               </>
             )}
             <input
@@ -406,7 +422,9 @@ function App() {
             <div className="flex gap-2 mt-4">
               <button
                 disabled={
-                  !alias.trim() || (!pending && !ticket.trim()) || !!busy
+                  !alias.trim() ||
+                  (!pending && (!pasted || !!invitationError)) ||
+                  !!busy
                 }
                 onClick={connect}
               >
